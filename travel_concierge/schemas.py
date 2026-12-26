@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Literal
 
@@ -9,6 +10,28 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 CabinClass = Literal["economy", "premium_economy", "business"]
 TravelStyle = Literal["budget", "moderate", "luxury"]
+PreferenceCategory = Literal[
+    "seat_preference",
+    "dietary_needs",
+    "hotel_style",
+    "preferred_budget",
+    "cabin_class",
+    "loyalty_tier",
+    "accessibility",
+    "general_notes",
+]
+PreferenceLookupCategory = Literal[
+    "all",
+    "seat_preference",
+    "dietary_needs",
+    "hotel_style",
+    "preferred_budget",
+    "cabin_class",
+    "loyalty_tier",
+    "accessibility",
+    "general_notes",
+]
+PreferenceSource = Literal["session_state", "memory_store", "merged", "empty"]
 SyntheticPaymentToken = Literal[
     "SYNTHETIC-TEST-CARD",
     "SYNTHETIC-CORP-ACCT",
@@ -21,8 +44,12 @@ ToolErrorCode = Literal[
     "NO_RESULTS_WITHIN_BUDGET",
     "BOOKING_ITEM_NOT_FOUND",
     "ITINERARY_MISMATCH",
+    "MISSING_CONTEXT",
+    "SENSITIVE_PII_REJECTED",
     "INTERNAL_TOOL_ERROR",
 ]
+
+_CREDIT_CARD_LIKE_RE = re.compile(r"(?:\d[ -]*?){13,19}")
 
 
 class ToolErrorResponse(BaseModel):
@@ -577,4 +604,112 @@ class BookingRequestOutput(BaseModel):
     disclaimer: str = Field(
         default="Strictly synthetic WanderWise reservation; no real travel or payment was processed.",
         description="Explicit notice that this reservation is fictional.",
+    )
+
+
+class SavePreferenceInput(BaseModel):
+    """Validated parameters for saving a durable traveler preference."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: PreferenceCategory = Field(
+        ...,
+        description=(
+            "Preference category key ('seat_preference', 'dietary_needs', "
+            "'hotel_style', 'preferred_budget', 'cabin_class', 'loyalty_tier', "
+            "'accessibility', or 'general_notes')."
+        ),
+    )
+    value: str = Field(
+        ...,
+        min_length=1,
+        max_length=250,
+        description="Concise traveler preference value without sensitive PII.",
+    )
+
+    @field_validator("value")
+    @classmethod
+    def validate_clean_preference_value(cls, value: str) -> str:
+        """Reject blank values and credit-card-like sensitive PII sequences."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Preference value must contain non-whitespace characters.")
+        if _CREDIT_CARD_LIKE_RE.search(cleaned):
+            raise ValueError(
+                "Sensitive payment/card numbers must never be stored in traveler preferences."
+            )
+        return cleaned
+
+
+class SavePreferenceOutput(BaseModel):
+    """Structured response confirming a preference was staged and scheduled for persistence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success"] = Field(
+        default="success",
+        description="Constant discriminator indicating preference capture succeeded.",
+    )
+    user_id: str = Field(
+        ...,
+        min_length=1,
+        description="Isolated user identifier owning this preference.",
+    )
+    category: PreferenceCategory = Field(
+        ...,
+        description="Validated preference category.",
+    )
+    value: str = Field(
+        ...,
+        min_length=1,
+        description="Stored preference value.",
+    )
+    state_key: str = Field(
+        ...,
+        pattern=r"^user:pref:[a-z_]+$",
+        description="ADK user-scoped session state key updated immediately.",
+    )
+    async_persistence_scheduled: bool = Field(
+        ...,
+        description="True when non-blocking background persistence to SQLite was scheduled.",
+    )
+
+
+class RetrievePreferencesInput(BaseModel):
+    """Validated parameters for retrieving stored traveler preferences."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: PreferenceLookupCategory = Field(
+        default="all",
+        description="Specific preference category to retrieve, or 'all' for every category.",
+    )
+
+
+class RetrievePreferencesOutput(BaseModel):
+    """Structured response containing user-isolated traveler preferences."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success"] = Field(
+        default="success",
+        description="Constant discriminator indicating preference lookup succeeded.",
+    )
+    user_id: str = Field(
+        ...,
+        min_length=1,
+        description="Isolated user identifier whose preferences were queried.",
+    )
+    preferences: dict[str, str] = Field(
+        ...,
+        description="Mapping of preference category names to their stored values.",
+    )
+    total_preferences: int = Field(
+        ...,
+        ge=0,
+        description="Number of preference entries returned.",
+    )
+    source: PreferenceSource = Field(
+        ...,
+        description="Where the returned preferences originated ('session_state', 'memory_store', 'merged', or 'empty').",
     )

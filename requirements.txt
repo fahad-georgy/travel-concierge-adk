@@ -1,5 +1,8 @@
 google-adk
 pydantic>=2.0
+sqlalchemy[asyncio]>=2.0,<3.0
+aiosqlite>=0.21
 opentelemetry-api
 opentelemetry-sdk
 pytest
+pytest-asyncio
