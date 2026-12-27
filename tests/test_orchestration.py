@@ -30,6 +30,7 @@ from travel_concierge.guardrails import (
     ModelArmorVerdict,
     WanderWiseGuardrailPlugin,
 )
+from travel_concierge.observability import WanderWiseObservabilityPlugin
 from travel_concierge.memory import after_agent_memory_consolidation_callback
 from travel_concierge.routing import (
     DEFAULT_EXECUTION_MODEL,
@@ -480,5 +481,6 @@ class TestUnifiedWanderWiseAppBuilder:
         assert isinstance(wanderwise_app.resumability_config, ResumabilityConfig)
         assert wanderwise_app.resumability_config.is_resumable is True
 
-        assert len(wanderwise_app.plugins) == 1
+        assert len(wanderwise_app.plugins) == 2
         assert isinstance(wanderwise_app.plugins[0], WanderWiseGuardrailPlugin)
+        assert isinstance(wanderwise_app.plugins[1], WanderWiseObservabilityPlugin)

@@ -26,6 +26,7 @@ from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
+from travel_concierge.observability import get_structured_logger
 from travel_concierge.schemas import ToolErrorResponse
 from travel_concierge.tools import (
     LODGING_TAX_RATE,
@@ -33,7 +34,7 @@ from travel_concierge.tools import (
     SYNTHETIC_HOTEL_CATALOG,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_structured_logger("travel_concierge.guardrails")
 
 MAX_SINGLE_BOOKING_ENV_VAR: str = "WANDERWISE_MAX_SINGLE_BOOKING_USD"
 DEFAULT_MAX_SINGLE_BOOKING_USD: float = 10_000.0

@@ -1,4 +1,4 @@
-"""ADK App configuration helpers for compaction, HITL resumability, and guardrails."""
+"""ADK App configuration helpers for compaction, HITL resumability, guardrails, and observability."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from travel_concierge.guardrails import (
     ModelArmorSanitizerHook,
     WanderWiseGuardrailPlugin,
 )
+from travel_concierge.observability import WanderWiseObservabilityPlugin
 
 DEFAULT_APP_NAME: str = "wanderwise_concierge"
 DEFAULT_COMPACTION_INTERVAL: int = 4
@@ -89,10 +90,11 @@ def create_wanderwise_app(
     is_resumable: bool = True,
     max_single_booking_usd: float = MAX_SINGLE_BOOKING_USD,
     model_armor_hook: ModelArmorSanitizerHook | None = None,
+    observability_plugin: WanderWiseObservabilityPlugin | None = None,
     extra_plugins: list[BasePlugin] | None = None,
     context_cache_config: ContextCacheConfig | None = None,
 ) -> App:
-    """Create the production-ready WanderWise ADK ``App`` with full Pillar 2 & 3 wiring.
+    """Create the production-ready WanderWise ADK ``App`` with full Pillar 2, 3, & 4 wiring.
 
     Combines:
     - ``root_agent`` (Coordinator ``LlmAgent`` + Search & Booking specialists).
@@ -101,6 +103,9 @@ def create_wanderwise_app(
       workflows when bookings exceed ``$500.00`` USD.
     - ``WanderWiseGuardrailPlugin`` enforcing prompt-injection blocking, deterministic
       ``$10,000.00`` booking ceilings, and output PII/false-charge self-evaluation.
+    - ``WanderWiseObservabilityPlugin`` emitting PII-scrubbed structured JSON logs
+      (``phase="intent"`` & ``phase="outcome"`` with ``latency_ms``) and linked
+      parent/child OpenTelemetry spans.
 
     Args:
         root_agent: Optional root ``BaseNode`` override; defaults to
@@ -116,7 +121,9 @@ def create_wanderwise_app(
         max_single_booking_usd: Hard policy cap enforced by ``WanderWiseGuardrailPlugin``.
             Defaults to ``10000.0`` USD.
         model_armor_hook: Optional Google Cloud Model Armor sanitizer hook.
-        extra_plugins: Additional ``BasePlugin`` instances appended after the guardrail plugin.
+        observability_plugin: Optional custom ``WanderWiseObservabilityPlugin`` instance;
+            defaults to a fresh ``WanderWiseObservabilityPlugin()``.
+        extra_plugins: Additional ``BasePlugin`` instances appended after the built-in plugins.
         context_cache_config: Optional ``ContextCacheConfig`` applied across agents.
 
     Returns:
@@ -132,7 +139,12 @@ def create_wanderwise_app(
         max_single_booking_usd=max_single_booking_usd,
         model_armor_hook=model_armor_hook,
     )
-    plugins: list[BasePlugin] = [guardrail_plugin]
+    active_observability_plugin = (
+        observability_plugin
+        if observability_plugin is not None
+        else WanderWiseObservabilityPlugin()
+    )
+    plugins: list[BasePlugin] = [guardrail_plugin, active_observability_plugin]
     if extra_plugins:
         plugins.extend(extra_plugins)
 

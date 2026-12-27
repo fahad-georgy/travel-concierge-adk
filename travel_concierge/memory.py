@@ -29,6 +29,8 @@ from google.adk.tools import ToolContext
 from google.genai import types
 from pydantic import ValidationError
 
+from travel_concierge.observability import get_structured_logger
+from travel_concierge.pii import DEFAULT_PII_REDACTOR, PIIRedactor
 from travel_concierge.schemas import (
     PreferenceCategory,
     RetrievePreferencesInput,
@@ -39,7 +41,7 @@ from travel_concierge.schemas import (
     ToolErrorResponse,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_structured_logger("travel_concierge.memory")
 
 SESSION_DB_URL_ENV_VAR: str = "WANDERWISE_SESSION_DB_URL"
 MEMORY_DB_PATH_ENV_VAR: str = "WANDERWISE_MEMORY_DB_PATH"
@@ -160,16 +162,24 @@ class AsyncTravelerMemoryStore:
     filtering so preferences can never leak across users.
     """
 
-    def __init__(self, db_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        redactor: PIIRedactor | None = None,
+    ) -> None:
         """Initialize the store pointing at a persistent SQLite file.
 
         Args:
             db_path: Path to the SQLite database file. Defaults to the
                 ``WANDERWISE_MEMORY_DB_PATH`` environment variable or
                 ``./wanderwise_memory.db``.
+            redactor: Optional ``PIIRedactor`` used to scrub preference values before
+                persisting them to SQLite. Defaults to ``DEFAULT_PII_REDACTOR``.
         """
         resolved = db_path or os.environ.get(MEMORY_DB_PATH_ENV_VAR) or DEFAULT_MEMORY_DB_PATH
         self.db_path = Path(resolved)
+        self.redactor: PIIRedactor = redactor or DEFAULT_PII_REDACTOR
         self._init_lock = asyncio.Lock()
         self._initialized = False
 
@@ -222,9 +232,10 @@ class AsyncTravelerMemoryStore:
             source: Provenance tag (e.g., ``"explicit"`` or ``"consolidated"``).
         """
         clean_user = _validate_user_id(user_id)
+        scrubbed_value = self.redactor.redact_text(str(value))
         validated = SavePreferenceInput(
             category=category,  # type: ignore[arg-type]
-            value=value,
+            value=scrubbed_value,
         )
         await self.initialize()
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -266,9 +277,10 @@ class AsyncTravelerMemoryStore:
         now_iso = datetime.now(timezone.utc).isoformat()
         for raw_category, raw_value in preferences.items():
             try:
+                scrubbed_value = self.redactor.redact_text(str(raw_value))
                 validated = SavePreferenceInput(
                     category=raw_category,  # type: ignore[arg-type]
-                    value=str(raw_value),
+                    value=scrubbed_value,
                 )
             except ValidationError:
                 logger.warning(
@@ -408,24 +420,28 @@ def extract_preferences_from_context(
     *,
     session_state: Mapping[str, Any] | None = None,
     events: Sequence[Any] | None = None,
+    redactor: PIIRedactor | None = None,
 ) -> dict[str, str]:
     """Extract durable traveler preferences from session state and user utterances.
 
     Combines explicit ``user:pref:<category>`` session state entries with lightweight
-    pattern extraction over user utterances while scrubbing sensitive card-like numbers.
+    pattern extraction over user utterances while actively scrubbing PII via
+    ``PIIRedactor`` prior to consolidation.
 
     Args:
         session_state: Optional session state mapping containing ``user:pref:*`` keys.
         events: Optional sequence of ADK ``Event`` objects or user message strings.
+        redactor: Optional ``PIIRedactor`` override; defaults to ``DEFAULT_PII_REDACTOR``.
 
     Returns:
-        dict[str, str]: Extracted ``category -> value`` pairs ready for consolidation.
+        dict[str, str]: Extracted, PII-scrubbed ``category -> value`` pairs ready for
+        consolidation.
     """
+    active_redactor = redactor or DEFAULT_PII_REDACTOR
     extracted: dict[str, str] = {}
 
-    for text in _extract_texts_from_events(events):
-        if _CREDIT_CARD_RE.search(text):
-            continue
+    for raw_text in _extract_texts_from_events(events):
+        text = active_redactor.redact_text(raw_text)
         seat_match = _SEAT_RE.search(text)
         if seat_match:
             extracted["seat_preference"] = f"{seat_match.group(1).lower()} seat"
@@ -453,8 +469,8 @@ def extract_preferences_from_context(
         for key, raw_val in session_state.items():
             if not isinstance(raw_val, (str, int, float)) or isinstance(raw_val, bool):
                 continue
-            val_str = str(raw_val).strip()
-            if not val_str or _CREDIT_CARD_RE.search(val_str):
+            val_str = active_redactor.redact_text(str(raw_val).strip())
+            if not val_str:
                 continue
             if key.startswith(USER_PREF_STATE_PREFIX):
                 category = key[len(USER_PREF_STATE_PREFIX) :]
@@ -541,6 +557,7 @@ def schedule_async_memory_consolidation(
             extracted = extract_preferences_from_context(
                 session_state=state_snapshot,
                 events=events_snapshot,
+                redactor=target_store.redactor,
             )
             if extracted:
                 await target_store.upsert_preferences(
@@ -739,10 +756,11 @@ def save_traveler_preference(
         clean_user = str(user_id).strip()
 
         state_key = f"{USER_PREF_STATE_PREFIX}{validated.category}"
-        if state is not None:
-            state[state_key] = validated.value
-
         store = get_default_memory_store()
+        scrubbed_value = store.redactor.redact_text(validated.value)
+        if state is not None:
+            state[state_key] = scrubbed_value
+
         scheduled_async = False
         try:
             loop = asyncio.get_running_loop()
@@ -750,7 +768,7 @@ def save_traveler_preference(
                 store.upsert_preference(
                     clean_user,
                     validated.category,
-                    validated.value,
+                    scrubbed_value,
                     source="explicit_tool",
                 ),
                 name=f"wanderwise-save-pref-{clean_user}-{validated.category}",
@@ -763,7 +781,7 @@ def save_traveler_preference(
                 store.upsert_preference(
                     clean_user,
                     validated.category,
-                    validated.value,
+                    scrubbed_value,
                     source="explicit_tool",
                 )
             )
@@ -771,7 +789,7 @@ def save_traveler_preference(
         return SavePreferenceOutput(
             user_id=clean_user,
             category=validated.category,
-            value=validated.value,
+            value=scrubbed_value,
             state_key=state_key,
             async_persistence_scheduled=scheduled_async,
         ).model_dump()
