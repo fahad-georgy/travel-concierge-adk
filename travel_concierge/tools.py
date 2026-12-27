@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from google.adk.tools import ToolContext
 from pydantic import ValidationError
 
 from travel_concierge.schemas import (
@@ -58,6 +59,7 @@ CONTINGENCY_RATES: dict[str, float] = {
 }
 
 LODGING_TAX_RATE: float = 0.14
+HIGH_VALUE_BOOKING_THRESHOLD_USD: float = 500.0
 
 # Strictly fictional flight catalog covering all directional pairs among JFK, NRT, LHR, CDG.
 SYNTHETIC_FLIGHT_CATALOG: tuple[dict[str, Any], ...] = (
@@ -990,13 +992,16 @@ def submit_synthetic_booking_request(
     nights: int,
     travelers: int = 1,
     payment_token: str = "SYNTHETIC-TEST-CARD",
+    tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
-    """Create a strictly synthetic WanderWise flight + hotel booking confirmation.
+    """Create a strictly synthetic WanderWise flight + hotel booking with HITL gating.
 
     Validates all parameters with ``BookingRequestInput``, verifies that ``flight_id``
     and ``hotel_id`` exist in the synthetic catalogs, checks that the flight arrives in
-    the same destination city as the selected hotel, and generates a deterministic mock
-    confirmation code without charging any real payment method.
+    the same destination city as the selected hotel, enforces a Human-in-the-Loop (HITL)
+    confirmation gate via ``ToolContext.request_confirmation`` when total cost exceeds
+    ``HIGH_VALUE_BOOKING_THRESHOLD_USD`` ($500.00 USD), and generates a deterministic
+    mock confirmation code without charging any real payment method.
 
     Args:
         traveler_name: Full name of the primary traveler (2 to 100 characters).
@@ -1012,12 +1017,15 @@ def submit_synthetic_booking_request(
         payment_token: Strictly synthetic payment token. Must be one of
             ``"SYNTHETIC-TEST-CARD"``, ``"SYNTHETIC-CORP-ACCT"``, or
             ``"SYNTHETIC-POINTS"``. Defaults to ``"SYNTHETIC-TEST-CARD"``.
+        tool_context: Optional Google ADK ``ToolContext`` injected at runtime to
+            coordinate HITL pause/resume confirmation for bookings above $500.00 USD.
 
     Returns:
-        dict[str, Any]: On success, a dictionary matching ``BookingRequestOutput`` with
-        ``status="success"``, ``booking_status="CONFIRMED"``, ``confirmation_code``,
-        and ``total_charged_usd``. On failure, a ``ToolErrorResponse`` dictionary with
-        an actionable ``recovery_hint``.
+        dict[str, Any]: On direct or confirmed execution, a dictionary matching
+        ``BookingRequestOutput`` (``status="success"`` without ``tool_context`` or
+        ``status="confirmed"`` with ``tool_context``, ``status="pending_approval"`` when
+        awaiting HITL confirmation, or ``status="rejected"`` when declined). On input or
+        domain failure, a ``ToolErrorResponse`` dictionary with ``recovery_hint``.
 
     Example:
         >>> booking = submit_synthetic_booking_request(
@@ -1127,6 +1135,7 @@ def submit_synthetic_booking_request(
         flights_cost = flight["price_usd"] * validated.travelers
         lodging_with_tax = hotel["nightly_rate_usd"] * validated.nights * (1.0 + LODGING_TAX_RATE)
         total_charged = round(flights_cost + lodging_with_tax, 2)
+        requires_approval = total_charged > HIGH_VALUE_BOOKING_THRESHOLD_USD
 
         digest_source = (
             f"{validated.traveler_name}|{validated.flight_id}|{validated.hotel_id}|"
@@ -1135,8 +1144,111 @@ def submit_synthetic_booking_request(
         short_hash = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()[:8].upper()
         confirmation_code = f"WW-CONF-{short_hash}"
 
+        # Backward compatibility when invoked directly without an ADK ToolContext.
+        if tool_context is None:
+            return BookingRequestOutput(
+                status="success",
+                booking_status="CONFIRMED",
+                confirmation_code=confirmation_code,
+                requires_human_approval=requires_approval,
+                traveler_name=validated.traveler_name,
+                flight_id=validated.flight_id,
+                hotel_id=validated.hotel_id,
+                destination_city=arrival_city,
+                departure_date=validated.departure_date,
+                nights=validated.nights,
+                travelers=validated.travelers,
+                total_charged_usd=total_charged,
+            ).model_dump()
+
+        # Low-value bookings (<= $500.00 USD) auto-approve without pausing the workflow.
+        if not requires_approval:
+            return BookingRequestOutput(
+                status="confirmed",
+                booking_status="CONFIRMED",
+                confirmation_code=confirmation_code,
+                requires_human_approval=False,
+                approval_message=(
+                    f"Auto-approved: total ${total_charged:.2f} USD is within the "
+                    f"${HIGH_VALUE_BOOKING_THRESHOLD_USD:.2f} USD HITL threshold."
+                ),
+                traveler_name=validated.traveler_name,
+                flight_id=validated.flight_id,
+                hotel_id=validated.hotel_id,
+                destination_city=arrival_city,
+                departure_date=validated.departure_date,
+                nights=validated.nights,
+                travelers=validated.travelers,
+                total_charged_usd=total_charged,
+            ).model_dump()
+
+        # High-value bookings (> $500.00 USD) require explicit human confirmation.
+        confirmation = getattr(tool_context, "tool_confirmation", None)
+        if confirmation is None:
+            approval_hint = (
+                f"Approve synthetic booking for {validated.traveler_name} to "
+                f"{arrival_city} ({validated.flight_id} + {validated.hotel_id}, "
+                f"{validated.nights} nights, {validated.travelers} traveler(s)) "
+                f"totaling ${total_charged:,.2f} USD?"
+            )
+            approval_payload = {
+                "traveler_name": validated.traveler_name,
+                "flight_id": validated.flight_id,
+                "hotel_id": validated.hotel_id,
+                "destination_city": arrival_city,
+                "departure_date": validated.departure_date,
+                "nights": validated.nights,
+                "travelers": validated.travelers,
+                "total_charged_usd": total_charged,
+                "threshold_usd": HIGH_VALUE_BOOKING_THRESHOLD_USD,
+            }
+            tool_context.request_confirmation(
+                hint=approval_hint,
+                payload=approval_payload,
+            )
+            return BookingRequestOutput(
+                status="pending_approval",
+                booking_status="PENDING_APPROVAL",
+                confirmation_code=None,
+                requires_human_approval=True,
+                approval_message=approval_hint,
+                traveler_name=validated.traveler_name,
+                flight_id=validated.flight_id,
+                hotel_id=validated.hotel_id,
+                destination_city=arrival_city,
+                departure_date=validated.departure_date,
+                nights=validated.nights,
+                travelers=validated.travelers,
+                total_charged_usd=total_charged,
+            ).model_dump()
+
+        if bool(getattr(confirmation, "confirmed", False)):
+            return BookingRequestOutput(
+                status="confirmed",
+                booking_status="CONFIRMED",
+                confirmation_code=confirmation_code,
+                requires_human_approval=True,
+                approval_message=(
+                    f"Human reviewer approved synthetic booking of ${total_charged:,.2f} USD."
+                ),
+                traveler_name=validated.traveler_name,
+                flight_id=validated.flight_id,
+                hotel_id=validated.hotel_id,
+                destination_city=arrival_city,
+                departure_date=validated.departure_date,
+                nights=validated.nights,
+                travelers=validated.travelers,
+                total_charged_usd=total_charged,
+            ).model_dump()
+
         return BookingRequestOutput(
-            confirmation_code=confirmation_code,
+            status="rejected",
+            booking_status="REJECTED",
+            confirmation_code=None,
+            requires_human_approval=True,
+            approval_message=(
+                f"Synthetic booking of ${total_charged:,.2f} USD was cancelled by reviewer."
+            ),
             traveler_name=validated.traveler_name,
             flight_id=validated.flight_id,
             hotel_id=validated.hotel_id,

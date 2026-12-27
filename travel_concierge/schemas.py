@@ -46,6 +46,7 @@ ToolErrorCode = Literal[
     "ITINERARY_MISMATCH",
     "MISSING_CONTEXT",
     "SENSITIVE_PII_REJECTED",
+    "POLICY_VIOLATION",
     "INTERNAL_TOOL_ERROR",
 ]
 
@@ -538,22 +539,37 @@ class BookingRequestInput(BaseModel):
 
 
 class BookingRequestOutput(BaseModel):
-    """Structured confirmation payload for a synthetic travel booking."""
+    """Structured confirmation or HITL approval payload for a synthetic travel booking."""
 
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["success"] = Field(
+    status: Literal["success", "confirmed", "pending_approval", "rejected"] = Field(
         default="success",
-        description="Constant discriminator indicating the booking succeeded.",
+        description=(
+            "Execution outcome discriminator: 'success'/'confirmed' for completed "
+            "bookings, 'pending_approval' when paused for HITL review, or 'rejected' "
+            "when declined by the reviewer."
+        ),
     )
-    booking_status: Literal["CONFIRMED"] = Field(
+    booking_status: Literal["CONFIRMED", "PENDING_APPROVAL", "REJECTED"] = Field(
         default="CONFIRMED",
         description="Synthetic reservation lifecycle status.",
     )
-    confirmation_code: str = Field(
-        ...,
+    confirmation_code: str | None = Field(
+        default=None,
         pattern=r"^WW-CONF-[A-Z0-9]{6,12}$",
-        description="Deterministic synthetic booking reference code.",
+        description=(
+            "Deterministic synthetic booking reference code when confirmed, or None "
+            "while pending approval or rejected."
+        ),
+    )
+    requires_human_approval: bool = Field(
+        default=False,
+        description="True when total_charged_usd exceeds the $500.00 HITL approval threshold.",
+    )
+    approval_message: str | None = Field(
+        default=None,
+        description="Human-readable explanation of auto-approval, pending HITL review, or rejection.",
     )
     traveler_name: str = Field(
         ...,

@@ -1,4 +1,4 @@
-"""ADK App configuration helper with automatic session event compaction."""
+"""ADK App configuration helpers for compaction, HITL resumability, and guardrails."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from google.adk.apps.app import App, EventsCompactionConfig, ResumabilityConfig
 from google.adk.apps.base_events_summarizer import BaseEventsSummarizer
 from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.workflow import BaseNode
+
+from travel_concierge.guardrails import (
+    MAX_SINGLE_BOOKING_USD,
+    ModelArmorSanitizerHook,
+    WanderWiseGuardrailPlugin,
+)
 
 DEFAULT_APP_NAME: str = "wanderwise_concierge"
 DEFAULT_COMPACTION_INTERVAL: int = 4
@@ -68,4 +74,77 @@ def create_compacting_app(
         events_compaction_config=compaction_config,
         context_cache_config=context_cache_config,
         resumability_config=resumability_config,
+    )
+
+
+def create_wanderwise_app(
+    root_agent: BaseNode | None = None,
+    *,
+    app_name: str = DEFAULT_APP_NAME,
+    compaction_interval: int | None = DEFAULT_COMPACTION_INTERVAL,
+    overlap_size: int | None = DEFAULT_OVERLAP_SIZE,
+    token_threshold: int | None = None,
+    event_retention_size: int | None = None,
+    summarizer: BaseEventsSummarizer | None = None,
+    is_resumable: bool = True,
+    max_single_booking_usd: float = MAX_SINGLE_BOOKING_USD,
+    model_armor_hook: ModelArmorSanitizerHook | None = None,
+    extra_plugins: list[BasePlugin] | None = None,
+    context_cache_config: ContextCacheConfig | None = None,
+) -> App:
+    """Create the production-ready WanderWise ADK ``App`` with full Pillar 2 & 3 wiring.
+
+    Combines:
+    - ``root_agent`` (Coordinator ``LlmAgent`` + Search & Booking specialists).
+    - ``EventsCompactionConfig`` for automatic sliding-window context compaction.
+    - ``ResumabilityConfig(is_resumable=True)`` enabling Human-in-the-Loop pause/resume
+      workflows when bookings exceed ``$500.00`` USD.
+    - ``WanderWiseGuardrailPlugin`` enforcing prompt-injection blocking, deterministic
+      ``$10,000.00`` booking ceilings, and output PII/false-charge self-evaluation.
+
+    Args:
+        root_agent: Optional root ``BaseNode`` override; defaults to
+            ``travel_concierge.agent.root_agent``.
+        app_name: ADK application name. Defaults to ``"wanderwise_concierge"``.
+        compaction_interval: Invocations between sliding-window compactions. Defaults to ``4``.
+        overlap_size: Overlap invocations preserved across compactions. Defaults to ``1``.
+        token_threshold: Optional token-based compaction trigger.
+        event_retention_size: Optional retained raw event count when ``token_threshold`` is set.
+        summarizer: Optional custom ``BaseEventsSummarizer``.
+        is_resumable: Enables ADK invocation pause/resume for HITL confirmations.
+            Defaults to ``True``.
+        max_single_booking_usd: Hard policy cap enforced by ``WanderWiseGuardrailPlugin``.
+            Defaults to ``10000.0`` USD.
+        model_armor_hook: Optional Google Cloud Model Armor sanitizer hook.
+        extra_plugins: Additional ``BasePlugin`` instances appended after the guardrail plugin.
+        context_cache_config: Optional ``ContextCacheConfig`` applied across agents.
+
+    Returns:
+        App: Fully wired WanderWise ADK ``App``.
+    """
+    resolved_root = root_agent
+    if resolved_root is None:
+        from travel_concierge.agent import root_agent as default_root_agent
+
+        resolved_root = default_root_agent
+
+    guardrail_plugin = WanderWiseGuardrailPlugin(
+        max_single_booking_usd=max_single_booking_usd,
+        model_armor_hook=model_armor_hook,
+    )
+    plugins: list[BasePlugin] = [guardrail_plugin]
+    if extra_plugins:
+        plugins.extend(extra_plugins)
+
+    return create_compacting_app(
+        resolved_root,
+        app_name=app_name,
+        compaction_interval=compaction_interval,
+        overlap_size=overlap_size,
+        token_threshold=token_threshold,
+        event_retention_size=event_retention_size,
+        summarizer=summarizer,
+        plugins=plugins,
+        context_cache_config=context_cache_config,
+        resumability_config=ResumabilityConfig(is_resumable=is_resumable),
     )
