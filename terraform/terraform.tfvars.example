@@ -1,0 +1,10 @@
+# Example Terraform variable values for WanderWise (copy to `terraform.tfvars` locally).
+# Never commit real project secrets or `.tfstate` files.
+
+project_id             = "your-gcp-project-id"
+region                 = "us-central1"
+environment            = "prod"
+service_name           = "wanderwise-concierge"
+artifact_repo_id       = "wanderwise-agents"
+container_image        = "us-central1-docker.pkg.dev/your-gcp-project-id/wanderwise-agents/wanderwise-concierge:latest"
+external_api_secret_id = "wanderwise-external-api-config"

@@ -101,6 +101,12 @@ from travel_concierge.schemas import (
     TripBudgetInput,
     TripBudgetOutput,
 )
+from travel_concierge.secrets import (
+    SecretConfigurationError,
+    SecretManagerClient,
+    format_secret_version_path,
+    get_secret,
+)
 from travel_concierge.tools import (
     HIGH_VALUE_BOOKING_THRESHOLD_USD,
     calculate_trip_budget_estimate,
@@ -158,6 +164,8 @@ __all__ = [
     "SUMMARIZATION_MODEL",
     "SavePreferenceInput",
     "SavePreferenceOutput",
+    "SecretConfigurationError",
+    "SecretManagerClient",
     "ToolErrorResponse",
     "TripBudgetBreakdown",
     "TripBudgetInput",
@@ -180,8 +188,10 @@ __all__ = [
     "enforce_tool_policy_before_tool",
     "evaluate_output_safety_after_model",
     "extract_preferences_from_context",
+    "format_secret_version_path",
     "get_agent_system_prompt",
     "get_default_memory_store",
+    "get_secret",
     "get_structured_logger",
     "get_tracer",
     "inspect_prompt_injection_before_model",

@@ -111,11 +111,12 @@ class TestPIIRedactorAndCloudDLPHook:
         self,
     ) -> None:
         redactor = PIIRedactor(dlp_hook=GoogleCloudDLPStub())
+        fake_sk_token = "sk-" + "proj-SuperSecretKey123456789"
         raw = (
             "Contact jane.doe+vip@wanderwise.io or +1-415-555-0199 / (212) 555-8675; "
             "card 4111 2222 3333 4444, SSN 123-45-6789, Passport #C01X99887 and A12345678, "
             "auth Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig and "
-            "api_key=sk-proj-SuperSecretKey123456789 for flight WW-102 + HTL-TYO2 "
+            f"api_key={fake_sk_token} for flight WW-102 + HTL-TYO2 "
             "departing 2027-05-15 with SYNTHETIC-TEST-CARD."
         )
 
@@ -131,7 +132,7 @@ class TestPIIRedactorAndCloudDLPHook:
             "C01X99887",
             "A12345678",
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-            "sk-proj-SuperSecretKey123456789",
+            fake_sk_token,
         ):
             assert leaked not in scrubbed
 
@@ -210,6 +211,7 @@ class TestStructuredJsonLoggingAndRedaction:
         )
         assert any(isinstance(h.formatter, JsonLogFormatter) for h in logger.handlers)
 
+        fake_gcp_key = "AIza" + "SyFakeGoogleApiKeyValue1234567890"
         try:
             raise RuntimeError("Upstream failed forBearer token: Bearer secretJwtToken987654321")
         except RuntimeError:
@@ -221,7 +223,7 @@ class TestStructuredJsonLoggingAndRedaction:
                     "nested": {
                         "ssn": "123-45-6789",
                         "passport": "P87654321",
-                        "api_key": "AIzaSyFakeGoogleApiKeyValue1234567890",
+                        "api_key": fake_gcp_key,
                     },
                 },
                 exc_info=True,
@@ -236,7 +238,7 @@ class TestStructuredJsonLoggingAndRedaction:
             "555-867-5309",
             "123-45-6789",
             "P87654321",
-            "AIzaSyFakeGoogleApiKeyValue1234567890",
+            fake_gcp_key,
             "secretJwtToken987654321",
         ):
             assert forbidden not in raw_output
@@ -302,11 +304,12 @@ class TestMemoryPIIScrubbingBeforeSQLite:
                 "Step-free entry; backup card 4111 2222 3333 4444 and vip@example.net",
             )
 
+            fake_live_secret = "sk-" + "live-SecretKey999999999"
             # 3. Async background consolidation with PII in session_state and user events.
             task = schedule_async_memory_consolidation(
                 user_id="traveler_pii_test",
                 session_state={
-                    "user:pref:loyalty_tier": "Gold (api_key=sk-live-SecretKey999999999)"
+                    "user:pref:loyalty_tier": f"Gold (api_key={fake_live_secret})"
                 },
                 events=[
                     Event(
@@ -364,7 +367,7 @@ class TestMemoryPIIScrubbingBeforeSQLite:
                 "mySecretToken12345",
                 "4111 2222 3333 4444",
                 "4111-1111-1111-1111",
-                "sk-live-SecretKey999999999",
+                fake_live_secret,
             ):
                 assert raw_secret not in serialized_db
         finally:

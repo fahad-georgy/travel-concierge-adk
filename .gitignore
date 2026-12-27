@@ -10,6 +10,8 @@ __pycache__/
 *.db
 .env
 
-# Terraform state and provider directories
+# Terraform state, variable files, and provider directories
 .terraform/
 *.tfstate*
+terraform/*.tfvars
+!terraform/terraform.tfvars.example
